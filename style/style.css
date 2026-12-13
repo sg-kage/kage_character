@@ -13,7 +13,7 @@
     /* --- Text --- */
     --text-primary: #f0f2f8;
     --text-secondary: #9aa3b8;
-    --text-muted: #606a80;
+    --text-muted: #7c87a0;
 
     /* --- Accent & Brand (バイオレット) --- */
     --accent: #8e7bff;
@@ -96,14 +96,14 @@
 
     --text-primary: #1b1d27;
     --text-secondary: #4b5366;
-    --text-muted: #747c90;
+    --text-muted: #5f677a;
 
     --accent: #6b56e8;
     --accent-glow: rgba(107, 86, 232, 0.12);
     --accent-dim: #5d4fc0;
     --accent-subtle: rgba(107, 86, 232, 0.06);
-    --gold: #94701c;
-    --gold-dim: rgba(148, 112, 28, 0.12);
+    --gold: #7a5c12;
+    --gold-dim: rgba(122, 92, 18, 0.12);
     --orange: #b5601c;
 
     --border: rgba(0, 0, 0, 0.07);
@@ -1149,7 +1149,6 @@ a.header-btn {
     font-weight: 700;
     color: var(--gold);
     font-size: var(--text-xs);
-    opacity: 0.9;
     flex-shrink: 0;
     letter-spacing: 0.03em;
     text-transform: uppercase;
@@ -1174,7 +1173,7 @@ a.header-btn {
 .char-value.attr-red { background: var(--attr-red); color: #0c0c12; font-weight: 700; }
 .char-value.attr-green { background: var(--attr-green); color: #0c0c12; font-weight: 700; }
 .char-value.attr-yellow { background: var(--attr-yellow); color: #0c0c12; font-weight: 700; }
-.char-value.attr-blue { background: var(--attr-blue); color: #fff; font-weight: 700; }
+.char-value.attr-blue { background: var(--attr-blue); color: #0c0c12; font-weight: 700; }
 
 .char-value-rarity {
     background: var(--gold-dim);
@@ -1251,8 +1250,7 @@ a.header-btn {
     background:
         linear-gradient(160deg, rgba(var(--tint-rgb), 0.018), transparent 45%),
         var(--bg-secondary);
-    /* 全周の枠線でブロックを明確に区切り、左辺だけ属性色の3px */
-    border: 1px solid rgba(var(--tint-rgb), 0.10);
+    /* 区切りは左辺の属性色3pxと見出し帯だけにして、枠の重なりを減らす */
     border-left: 3px solid var(--attr-color, var(--accent));
     border-radius: var(--radius-md);
     margin-bottom: var(--sp-3);
@@ -1320,9 +1318,6 @@ a.header-btn {
 .lv-highlight {
     color: var(--orange);
     font-weight: 700;
-    background: rgba(212, 138, 74, 0.1);
-    padding: 0 3px;
-    border-radius: 3px;
 }
 
 .combo-row {
@@ -1682,7 +1677,7 @@ a.header-btn {
 
     #detail {
         border-radius: var(--radius-md);
-        padding: var(--sp-4) var(--sp-3);
+        padding: var(--sp-3) var(--sp-2);
     }
 
     .brand-main {
@@ -2056,7 +2051,7 @@ a.header-btn {
     flex-shrink: 0;
     transition: opacity var(--transition-fast), color var(--transition-fast);
     user-select: none;
-    opacity: 0.3;
+    opacity: 0.6;
     line-height: 1;
     padding: 2px;
 }
@@ -2154,4 +2149,33 @@ a.header-btn {
 :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+}
+
+/* =========================================
+   スマホのタップ領域とお気に入り☆の見やすさ
+   ========================================= */
+:root[data-theme="light"] .fav-star:not(.is-fav):not(:hover) {
+    opacity: 0.7;
+}
+
+@media (max-width: 700px) {
+    #sort-btn,
+    #fav-filter-btn,
+    #list-height-select,
+    .header-btn {
+        min-height: 44px;
+    }
+
+    #fav-filter-btn {
+        min-width: 44px;
+    }
+
+    .fav-star {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 36px;
+        min-height: 36px;
+        padding: 0;
+    }
 }
