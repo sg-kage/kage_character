@@ -3,7 +3,7 @@
  * i18n ローダー (多言語対応の土台)
  * ------------------------------------------------------------------------------
  * 役割:
- *   - 表示ロケールを解決する (?lang= / localStorage / 既定 ja)
+ *   - index.html 先頭のスクリプトが決めた表示ロケール (window.kageLocale) を使う
  *   - i18n/<locale>.json を読み込み、t()/applyStaticDom() を提供する
  *   - 未訳キー (null / 空文字) は既定ロケール(ja)へ自動フォールバック
  *
@@ -24,18 +24,8 @@
   // og:locale は BCP-47 ではなく language_TERRITORY 形式
   const OG_LOCALE = { ja: 'ja_JP', en: 'en_US', tw: 'zh_TW' };
 
-  // --- ロケール解決 (優先度: URLパラメータ > localStorage > 既定) ---
-  function resolveLocale() {
-    try {
-      const p = new URLSearchParams(location.search).get('lang');
-      if (p && SUPPORTED.includes(p)) return p;
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved && SUPPORTED.includes(saved)) return saved;
-    } catch (_) { /* localStorage 不可環境でも既定で動く */ }
-    return DEFAULT_LOCALE;
-  }
-
-  const locale = resolveLocale();
+  // 表示言語は index.html 先頭のスクリプトが決める (?lang= > 前に選んだ言語 > 初回はブラウザの言語 > 既定)
+  const locale = SUPPORTED.includes(window.kageLocale) ? window.kageLocale : DEFAULT_LOCALE;
   let dict = {};       // 表示ロケールの辞書
   let fallback = {};   // 既定(ja)辞書。常に読み込む
 
@@ -93,6 +83,18 @@
     });
   }
 
+  /**
+   * 検索エンジン向けの正規URLを表示言語のものにする (ja は ?lang= なし。pos や q は付けない)
+   */
+  function applyLocaleUrl() {
+    if (locale === DEFAULT_LOCALE) return;
+    const canonical = document.querySelector('link[rel="canonical"]');
+    if (!canonical) return;
+    canonical.href += `?lang=${locale}`;
+    const ogUrl = document.querySelector('meta[property="og:url"]');
+    if (ogUrl) ogUrl.setAttribute('content', canonical.href);
+  }
+
   async function fetchDict(loc) {
     const url = `i18n/${loc}.json`;
     // index.html の先頭で開始済みの取得があればそれを使う
@@ -126,6 +128,7 @@
     document.documentElement.setAttribute('lang', HTML_LANG[locale] || locale);
     const ogLocale = document.querySelector('meta[property="og:locale"]');
     if (ogLocale) ogLocale.setAttribute('content', OG_LOCALE[locale] || locale);
+    applyLocaleUrl();
     applyStaticDom();
   })();
 

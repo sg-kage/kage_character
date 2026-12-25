@@ -2,8 +2,9 @@
  * ==============================================================================
  * Service Worker: オフライン対応
  * ------------------------------------------------------------------------------
- * 方針: 更新フローは従来どおりネットワーク優先のまま、オフライン時のみ
- *       キャッシュから配信する（プリキャッシュ固定化による stale 化を避ける）。
+ * 方針: 更新フローは従来どおりネットワーク優先のまま、オフライン時と、
+ *       NETWORK_TIMEOUT 以内に返事が無い時だけキャッシュから配信する
+ *       （プリキャッシュ固定化による stale 化を避ける）。
  *
  * 注意:
  *   - GET 以外（HEAD 等）は扱わない。script.js の loadCharacters() が
@@ -16,6 +17,13 @@
 const CACHE_VERSION = 'kage-v2';
 const APP_CACHE = `${CACHE_VERSION}-app`;
 const IMG_CACHE = `${CACHE_VERSION}-img`;
+
+// つながっているのに返事が来ない回線で、保存済みの画面に切り替えるまでの時間（ミリ秒）
+const NETWORK_TIMEOUT = 3500;
+// 1度返事が無かったら、しばらくは他のファイルも長く待たずにキャッシュを使う（待ち時間が積み重ならないように）
+const SLOW_TIMEOUT = 300;
+const SLOW_PERIOD = 30000;
+let slowUntil = 0;
 
 const PRECACHE_URLS = [
     './',
@@ -44,7 +52,8 @@ self.addEventListener('activate', (e) => {
     e.waitUntil(
         caches.keys()
             .then(keys => Promise.all(
-                keys.filter(k => !k.startsWith(CACHE_VERSION)).map(k => caches.delete(k))
+                // 同じドメインにある別のサイトのキャッシュには触らない
+                keys.filter(k => /^kage-v\d+-/.test(k) && !k.startsWith(`${CACHE_VERSION}-`)).map(k => caches.delete(k))
             ))
             .then(() => self.clients.claim())
     );
@@ -74,19 +83,31 @@ self.addEventListener('fetch', (e) => {
         return;
     }
 
-    // その他の同一オリジン: network-first、失敗時のみキャッシュ
-    // ナビゲーションは ?pos= 等のクエリ違いで別エントリ化しないよう './' に集約
-    const cacheKey = req.mode === 'navigate' ? './' : req;
-    e.respondWith(
-        fetch(req).then((resp) => {
-            if (resp.ok) {
-                const copy = resp.clone();
-                caches.open(APP_CACHE).then(c => c.put(cacheKey, copy));
-            }
-            return resp;
-        }).catch(async () => {
-            const hit = await caches.match(cacheKey);
-            return hit || Response.error();
-        })
-    );
+    // その他の同一オリジン: network-first。失敗した時と返事が遅い時はキャッシュ
+    // トップの表示は ?pos= 等のクエリ違いで別エントリ化しないよう './' に集約
+    const top = new URL('./', self.location).pathname;
+    const isTop = req.mode === 'navigate' && (url.pathname === top || url.pathname === `${top}index.html`);
+    const cacheKey = isTop ? './' : req;
+    const network = fetch(req).then((resp) => {
+        slowUntil = 0;
+        if (resp.ok) {
+            const copy = resp.clone();
+            caches.open(APP_CACHE).then(c => c.put(cacheKey, copy));
+        }
+        return resp;
+    });
+    // キャッシュを返した後も取得は続け、次回の表示に使う
+    e.waitUntil(network.catch(() => {}));
+    e.respondWith((async () => {
+        const hit = await caches.match(cacheKey);
+        if (!hit) return network.catch(() => Response.error());
+        let timer;
+        const timeout = new Promise(resolve => {
+            timer = setTimeout(() => {
+                slowUntil = Date.now() + SLOW_PERIOD;
+                resolve(hit);
+            }, Date.now() < slowUntil ? SLOW_TIMEOUT : NETWORK_TIMEOUT);
+        });
+        return Promise.race([network.catch(() => hit).finally(() => clearTimeout(timer)), timeout]);
+    })());
 });

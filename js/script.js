@@ -43,12 +43,13 @@ const CONFIG = {
 let characters = [];          // 全キャラクターデータ
 let lastFiltered = [];        // フィルタリング後のリスト
 let selectedIdx = 0;          // 現在選択中のキャラのインデックス
+let userPicked = false;       // 選択中のキャラが、先頭の自動表示ではなくユーザーが開いたものか
 let positionSorted = false;   // ポジション順ソートフラグ
 
 // フィルタリング条件
 let selectedGroups = new Set();
 let selectedNames = new Set();
-let selectedEffects = new Set();
+let selectedEffects = new Set(); // 「効果名」、または押した時に選んでいた対象を付けた「enemy:効果名」
 let selectedAttrs = new Set();
 let selectedRoles = new Set();
 let selectedGachas = new Set();
@@ -58,7 +59,7 @@ let selectedRarities = new Set();
 let currentAffinity = 3;      // 現在の好感度Lv
 let currentMagicLv = 5;        // 現在の魔力覚醒Lv（初期ボタンのactiveと一致）
 let effectMode = 'and';       // 効果検索モード ('and' | 'or')
-let effectTarget = '';        // 効果検索の対象 ('' | 'self' | 'ally' | 'enemy')
+let effectTarget = '';        // 効果パネルで選んでいる対象 ('' | 'self' | 'ally' | 'enemy')
 let tabMode = 0;              // 詳細タブモード (0:比較, 1:覚醒前, 2:覚醒後)
 let showImages = false;       // 画像表示フラグ
 
@@ -80,6 +81,12 @@ let newPositions = new Set();
 const SIMILAR_LIMIT = 5;
 const SIMILAR_MIN_SCORE = 0.15;
 let simWeights = new Map();
+
+// 空白を含む効果名（英語版の「ATK Up」など。検索用に正規化したもの。prepareSearchData で作る）
+let spacedEffects = new Set();
+
+// 直前の操作がキーボード（Tab）か、マウス・タッチか。作り直した部品へフォーカスを戻すのはキーボードの時だけ
+let usingKeyboard = false;
 
 // データロード排他制御
 let isLoadingCharacters = false;
@@ -171,6 +178,21 @@ function makeKeyboardButton(el, label) {
 }
 
 /**
+ * 選択中かどうかを、見た目（active）と読み上げ（aria-pressed）の両方へ反映する
+ */
+function setPressed(btn, on) {
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
+}
+
+/**
+ * 端末で「視差効果を減らす」が有効なら、滑らかに動かさず一度で移動する
+ */
+function scrollMotion() {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+}
+
+/**
  * enum系データ値（属性/ロール/ガチャ/レア度）の表示用変換
  * 内部の正規値（日本語）は変えず、表示時のみ i18n 辞書 data.* で解決する。
  * 辞書に無い値はそのまま返す（新しいカテゴリ値が来ても壊さない）
@@ -181,6 +203,19 @@ function tData(category, value) {
     return s === key ? value : s;
 }
 
+
+/**
+ * 一覧の属性の印。色だけに頼らないよう、属性ごとに形も変える（形は style.css の .attr-dot）
+ */
+function createAttrDot(attr) {
+    const dot = document.createElement('span');
+    dot.className = 'attr-dot';
+    dot.dataset.attr = attr;
+    dot.style.background = CONFIG.attributes[attr] || '#888';
+    dot.setAttribute('role', 'img');
+    dot.setAttribute('aria-label', tData('attribute', attr));
+    return dot;
+}
 
 /**
  * 覚醒順（「特技1→奥義→…」）の表示用変換
@@ -209,7 +244,15 @@ function kataToHira(str) {
  */
 function normalizeSearchText(str) {
     if (!str) return '';
-    return hiraToKata(String(str).normalize('NFKC').toLowerCase());
+    // iPhone の英語キーボードは ' を ’ で入力するため、' にそろえる
+    return hiraToKata(String(str).normalize('NFKC').toLowerCase()).replace(/[‘’]/g, "'");
+}
+
+/**
+ * 名前のうろ覚え検索用に、中黒・長音・ハイフン・空白などを取り除く（正規化済みの文字列に使う）
+ */
+function looseName(str) {
+    return str.replace(/[・·.=\-‐–—ー\s']/g, '');
 }
 
 
@@ -237,10 +280,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     setupOptionPanel();
     setupCompactMenus();
     setupCaptureButton();
+    setupTermTips();
     setupCompareButton();
     setupSimilarCharacters();
     setupHistoryNavigation();
     setupFavoriteTransfer();
+    setupFavoriteSync();
     setupLangControl();
     setupThemeControl();
     setupFontSizeControl();
@@ -266,17 +311,13 @@ function parseLevelValue(raw, fallback) {
 }
 
 function loadSavedSettings() {
-    const savedAff = localStorage.getItem('kage_affinity');
-    const savedMag = localStorage.getItem('kage_magicLv');
+    const savedAff = safeGetItem('kage_affinity');
+    const savedMag = safeGetItem('kage_magicLv');
 
     if (savedAff) currentAffinity = parseLevelValue(savedAff, 3);
     if (savedMag) currentMagicLv = parseLevelValue(savedMag, 5);
 
-    // お気に入り読み込み
-    try {
-        const savedFav = localStorage.getItem('kage_favorites');
-        if (savedFav) favorites = new Set(JSON.parse(savedFav));
-    } catch (e) { /* ignore */ }
+    loadFavorites();
 }
 
 /**
@@ -290,7 +331,7 @@ function checkConnectionSettings() {
         showImages = true; // Wi-Fi環境下なら自動ON（保存はしない）
     } else {
         // モバイル回線等では保存された設定を使用（デフォルトOFF）
-        showImages = localStorage.getItem('kage_show_img') === 'true';
+        showImages = safeGetItem('kage_show_img') === 'true';
     }
 
     if (ELS.imgBtn) {
@@ -381,6 +422,14 @@ function initLevelUI() {
     }
 }
 
+/**
+ * 保存を禁じた設定のブラウザでは localStorage に触るだけで例外になるため、読み出しは必ずここを通す
+ */
+function safeGetItem(key) {
+    try { return localStorage.getItem(key); }
+    catch (e) { return null; }
+}
+
 function safeSetItem(key, value) {
     try { localStorage.setItem(key, value); }
     catch (e) { console.warn('localStorage quota exceeded:', key); }
@@ -400,6 +449,10 @@ function setMagicLv(lv) {
     refreshDetail();
 }
 
+function lvText(lv) {
+    return lv === 'inf' ? '∞' : String(lv);
+}
+
 /**
  * レベル表示（数値テキストとボタンのアクティブ化）の更新
  */
@@ -407,11 +460,17 @@ function updateLevelDisplay(type, lv) {
     const el = type === 'affinity' ? ELS.affinityVal : ELS.magicVal;
     const btns = type === 'affinity' ? ELS.getAffinityBtns() : ELS.getMagicBtns();
     
-    if(el) el.textContent = (lv === 'inf') ? '∞' : lv;
+    if(el) el.textContent = lvText(lv);
     
     btns.forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.lv == lv);
+        setPressed(btn, btn.dataset.lv == lv);
     });
+
+    if (ELS.panelBtn) {
+        const text = I18N.t('btn.lvSettingNow', { skill: lvText(currentAffinity), item: lvText(currentMagicLv) });
+        ELS.panelBtn.textContent = text;
+        ELS.panelBtn.setAttribute('aria-label', `${I18N.t('btn.ariaLvSetting')} (${text})`);
+    }
 }
 
 /**
@@ -487,7 +546,7 @@ function setupStaticButtons() {
             else selectedRoles.add(role);
             btn.setAttribute('aria-pressed', selectedRoles.has(role) ? 'true' : 'false');
             updateRoleBtnColors();
-            updateList(true);
+            updateList(true, true);
         };
         roleFrag.appendChild(btn);
         roleBtnMap[role] = btn;
@@ -508,7 +567,7 @@ function setupStaticButtons() {
             else selectedAttrs.add(attr);
             btn.setAttribute('aria-pressed', selectedAttrs.has(attr) ? 'true' : 'false');
             updateAttrBtnColors();
-            updateList(true);
+            updateList(true, true);
         };
         attrFrag.appendChild(btn);
         attrBtnMap[attr] = btn;
@@ -552,7 +611,7 @@ function setupStaticButtons() {
         showFavoritesOnly = !showFavoritesOnly;
         favBtn.classList.toggle('active', showFavoritesOnly);
         favBtn.setAttribute('aria-pressed', showFavoritesOnly ? 'true' : 'false');
-        updateList(true);
+        updateList(true, true);
     };
     const buttonGroup = document.querySelector('.button-group');
     if (buttonGroup) buttonGroup.prepend(favBtn);
@@ -561,7 +620,7 @@ function setupStaticButtons() {
     ELS.sortBtn.onclick = () => {
         positionSorted = !positionSorted;
         ELS.sortBtn.setAttribute("aria-pressed", positionSorted ? "true" : "false");
-        updateList(true);
+        updateList(true, true);
     };
 
     // --- 検索ボックス (Debounce処理付き) ---
@@ -623,9 +682,18 @@ function clearAllFilters() {
     document.querySelectorAll(
         '#gacha-btns .group-btn.active, #rarity-btns .group-btn.active, ' +
         '#group-btns .group-btn.active, #name-btns .group-btn.active, #effect-btns .group-btn.active'
-    ).forEach(btn => btn.classList.remove('active'));
+    ).forEach(btn => setPressed(btn, false));
 
-    updateList(true);
+    updateList(true, true);
+}
+
+/**
+ * 絞り込み条件の数（検索語も1つと数える。共有されたお気に入りは専用の解除ボタンがあるので含めない）
+ */
+function countFilters() {
+    return [selectedAttrs, selectedRoles, selectedGachas, selectedRarities,
+        selectedGroups, selectedNames, selectedEffects].reduce((n, set) => n + set.size, 0)
+        + (isTargetOnly() ? 1 : 0) + (showFavoritesOnly ? 1 : 0) + (ELS.filter.value.trim() ? 1 : 0);
 }
 
 /**
@@ -674,6 +742,8 @@ function updateAttrBtnColors() {
  */
 function getCurrentFilterKeywords() {
     return normalizeSearchText(ELS.filter.value)
+        // 「特殊: シールド」のようにコロンの後に空白があっても、項目指定として扱う
+        .replace(/([^\s:]+):\s+/g, (m, key) => Object.hasOwn(SEARCH_FIELD_MAP, key.replace(/^-/, '')) ? `${key}:` : m)
         .trim()
         .split(CONFIG.REGEX.splitSpace)
         .filter(k => k);
@@ -690,25 +760,79 @@ const SEARCH_FIELD_MAP = {
 };
 
 /**
+ * 「ATK Up」のように空白を含む効果名は、途中で区切らず1つの語にまとめる（先頭の「-」と「項目名:」は外して比べる）
+ */
+function joinEffectNames(words) {
+    const MAX_WORDS = 6;
+    const joined = [];
+    for (let i = 0; i < words.length;) {
+        const prefix = words[i].match(/^-?(?:[^\s:]+:)?/)[0];
+        let n = Math.min(MAX_WORDS, words.length - i);
+        while (n > 1 && !spacedEffects.has(words.slice(i, i + n).join(' ').slice(prefix.length))) n--;
+        joined.push(words.slice(i, i + n).join(' '));
+        i += n;
+    }
+    return joined;
+}
+
+/**
  * 検索窓の語を解釈する。先頭が - の語は除外、「項目名:語」は項目指定（未知の項目名なら語全体で全文検索）
- * @returns {{text: string, fields: string[]|null, exclude: boolean}[]}
+ * phrase は「攻撃力アップ」のような効果名を本文の「攻撃力を…アップ」に当てる正規表現（効果名の形でなければ null）
+ * isEffect は空白を含む効果名そのもの（ATK Up など）。項目指定が無ければ、本文ではなく効果の一覧で判定する
+ * @returns {{text: string, fields: string[]|null, exclude: boolean, phrase: RegExp|null, isEffect: boolean}[]}
  */
 function parseSearchTokens() {
-    return getCurrentFilterKeywords().flatMap(raw => {
+    return joinEffectNames(getCurrentFilterKeywords()).flatMap(raw => {
         const exclude = raw.startsWith('-');
         const body = exclude ? raw.slice(1) : raw;
         // 「シールド -」と入力途中の - だけの語では絞り込まない
         if (!body) return [];
         const [key, val] = body.split(CONFIG.REGEX.splitColon);
-        if (val && SEARCH_FIELD_MAP[key]) return [{ text: val, fields: SEARCH_FIELD_MAP[key], exclude }];
-        return [{ text: body, fields: null, exclude }];
+        const byField = val && Object.hasOwn(SEARCH_FIELD_MAP, key);
+        const text = byField ? val : body;
+        const pattern = effectPhrasePattern(text);
+        return [{
+            text,
+            fields: byField ? SEARCH_FIELD_MAP[key] : null,
+            exclude,
+            phrase: pattern ? new RegExp(pattern, 'i') : null,
+            isEffect: spacedEffects.has(text)
+        }];
     });
 }
 
+/**
+ * 検索語が、キャラの指定した項目の本文に当たるか
+ */
+function fieldMatches(char, field, token) {
+    return (char._fieldSearch?.[field] || '').includes(token.text)
+        || (token.phrase !== null && token.phrase.test(char._fieldPlain?.[field] || ''));
+}
+
 function tokenMatches(char, token) {
-    return token.fields
-        ? token.fields.some(f => (char._fieldSearch?.[f] || '').includes(token.text))
-        : char._search.includes(token.text);
+    if (token.fields) return token.fields.some(f => fieldMatches(char, f, token));
+    return token.isEffect ? char._effectNames.has(token.text) : char._search.includes(token.text);
+}
+
+/**
+ * 検索語に当たるキャラを判定する関数を返す。
+ * どのキャラにも当たらない時だけ、名前の「・」や「ー」の違いを無視して探し直す（シドカゲノー、シャドー など）
+ */
+function createTextMatcher(tokens) {
+    const exact = char => tokens.every(t => tokenMatches(char, t) !== t.exclude);
+    if (!tokens.some(t => !t.exclude && !t.fields) || characters.some(exact)) return exact;
+
+    const looseTokens = tokens.map(t => ({ ...t, loose: t.exclude || t.fields ? '' : looseName(t.text) }));
+    return char => looseTokens.every(t => tokenMatches(char, t) !== t.exclude
+        || (t.loose.length >= 2 && char._nameLoose.includes(t.loose)));
+}
+
+/**
+ * 検索語がすべて名前に当たるキャラは 0、別名まで含めて当たるキャラは 1、それ以外は 2
+ */
+function nameRank(char, tokens) {
+    if (tokens.every(t => char._nameSearch.includes(t.text))) return 0;
+    return tokens.every(t => char._nameSearch.includes(t.text) || char._aliasSearch.includes(t.text)) ? 1 : 2;
 }
 
 /**
@@ -735,13 +859,7 @@ const HIT_TAG_GROUPS = [
  */
 function hitTagsOf(char, tokens) {
     if (!tokens.length) return [];
-    const hit = f => {
-        const text = char._fieldSearch?.[f] || '';
-        // 変動値 {最小, 最大} の「,」で効果名の照合が切れないよう、数値1つにしてから当てる
-        const plain = text.replace(CONFIG.REGEX.dynamicVal, '$2');
-        return tokens.some(t => (!t.fields || t.fields.includes(f))
-            && (text.includes(t.text) || (t.phrase !== null && t.phrase.test(plain))));
-    };
+    const hit = f => tokens.some(t => (!t.fields || t.fields.includes(f)) && fieldMatches(char, f, t));
     return HIT_TAG_GROUPS
         .filter(([, fields]) => fields.some(hit))
         .map(([key, fields]) => ({ label: I18N.t(key).replace(/[:：]$/, ''), fields }));
@@ -756,7 +874,7 @@ function scrollToHitInFields(fields) {
     if (!wrap) return;
     const sections = [...wrap.querySelectorAll('.char-section[data-field]')].filter(s => fields.includes(s.dataset.field));
     const target = sections.map(s => s.querySelector('.hit')).find(Boolean) || sections[0];
-    if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (target) target.scrollIntoView({ block: 'center', behavior: scrollMotion() });
 }
 
 /**
@@ -822,16 +940,24 @@ function applyHighlightDOM(root, keywords) {
  * 「防御力ダウン」のような効果名で、本文の「防御力を10秒間10%ダウン」をハイライトする。
  * 数値は別の <span> なので、テキストノードをまたいで照合する
  */
+const EFFECT_VERBS_EN = { up: 'rais\\w+|increas\\w+', down: 'lower\\w*|decreas\\w+|reduc\\w+', cut: 'cut\\w*|reduc\\w+' };
 const EFFECT_VERBS = { 'アップ': 'アップ', 'ダウン': 'ダウン|減少', 'カット': 'カット', '提升': '提升', '降低': '降低', '減少': '減少' };
 
 /**
  * 効果名を、本文の「〇〇を…アップ」に当てる正規表現の文字列にする（効果名の形でなければ null）
  */
 function effectPhrasePattern(keyword) {
+    // 英語の本文は「raises ATK by 20%」の順
+    const en = keyword.match(/^(.+) (up|down|cut)$/i);
+    if (en) return `(?:${EFFECT_VERBS_EN[en[2].toLowerCase()]})[^.\\n]{0,60}?\\b${en[1].replace(CONFIG.REGEX.unsafeChars, '\\$&')}\\b`;
+
     const verb = Object.keys(EFFECT_VERBS).find(v => keyword.length > v.length && keyword.endsWith(v));
     if (!verb) return null;
     const stat = keyword.slice(0, -verb.length).replace(CONFIG.REGEX.unsafeChars, '\\$&');
-    return `${stat}[^、，,＋。\\n]{0,40}?(?:${EFFECT_VERBS[verb]})`;
+    // 「攻撃力が最も高い味方の与ダメージをアップ」は攻撃力アップではない（検索用の本文はひらがなをカタカナにしてある）
+    // 「攻撃力、防御力、行動速度を10%アップ」のような並記は、「、」「と」でつながる名前の後の「を」まで読み飛ばす
+    const listed = '(?:(?:[、とト][^、，,＋。\\nをヲ\\d]{2,12}){1,4}[をヲ])?';
+    return `${stat}(?![がガ]最[もモ]|最強)${listed}(?:[^、，,＋。\\n()]|\\([^()]*\\)){0,40}?(?:${EFFECT_VERBS[verb]})`;
 }
 
 function highlightEffectPhrases(root, keywords) {
@@ -878,13 +1004,13 @@ function highlightEffectPhrases(root, keywords) {
 /**
  * キャラクターリストの更新（フィルタリング実行）
  * @param {boolean} resetSelect - 選択状態をリセットして先頭を表示するか
+ * @param {boolean} keepPicked - resetSelect でも、ユーザーが開いたキャラが結果に残っていれば選んだままにするか
  */
-function updateList(resetSelect=false) {
+function updateList(resetSelect=false, keepPicked=false) {
+    const selectedPos = lastFiltered[selectedIdx]?.position;
     const searchTokens = parseSearchTokens();
-    const hitTokens = searchTokens.filter(t => !t.exclude).map(t => {
-        const phrase = effectPhrasePattern(t.text);
-        return { ...t, phrase: phrase ? new RegExp(phrase, 'i') : null };
-    });
+    const hitTokens = searchTokens.filter(t => !t.exclude);
+    const matchesText = createTextMatcher(searchTokens);
 
     // --- フィルタリング実行 ---
     let filtered = characters.filter(char => {
@@ -895,7 +1021,7 @@ function updateList(resetSelect=false) {
         if (sharedFavorites && !sharedFavorites.has(String(char.position))) return false;
 
         // 1. テキスト検索（キーワードごとのAND検索。除外語は当たったら外す）
-        if (!searchTokens.every(t => tokenMatches(char, t) !== t.exclude)) return false;
+        if (!matchesText(char)) return false;
 
         // 2. ボタンフィルタ判定
         if (selectedAttrs.size > 0 && !selectedAttrs.has(char.attribute)) return false;
@@ -911,9 +1037,7 @@ function updateList(resetSelect=false) {
 
         // 効果フィルタ（AND/OR モード対応）
         if (selectedEffects.size > 0) {
-            const has = effectTarget
-                ? e => char._effectTags.has(`${effectTarget}:${e}`)
-                : e => char._effectAny.has(e);
+            const has = key => (effectKeyTarget(key) ? char._effectTags : char._effectAny).has(key);
             if (effectMode === 'and') {
                 for (const e of selectedEffects) if (!has(e)) return false;
             } else {
@@ -921,7 +1045,7 @@ function updateList(resetSelect=false) {
                 for (const e of selectedEffects) if (has(e)) { hit = true; break; }
                 if (!hit) return false;
             }
-        } else if (effectTarget) {
+        } else if (isTargetOnly()) {
             let hit = false;
             for (const t of char._effectTags) if (t.startsWith(effectTarget + ':')) { hit = true; break; }
             if (!hit) return false;
@@ -932,6 +1056,13 @@ function updateList(resetSelect=false) {
     // --- ソート ---
     if (positionSorted) {
         filtered.sort((a,b) => (parseInt(a.position)||999) - (parseInt(b.position)||999));
+    } else {
+        // 名前で探している時は、スキル文などに当たっただけのキャラより先に本人を出す（同順位は元の並びのまま）
+        const nameTokens = hitTokens.filter(t => !t.fields);
+        if (nameTokens.length) {
+            const rank = new Map(filtered.map(c => [c, nameRank(c, nameTokens)]));
+            filtered.sort((a, b) => rank.get(a) - rank.get(b));
+        }
     }
 
     // --- 結果反映 ---
@@ -950,13 +1081,8 @@ function updateList(resetSelect=false) {
         const li = document.createElement('li');
         li.dataset.pos = char.position;
 
-        // 0. 属性カラードット
-        const attrDot = document.createElement('span');
-        attrDot.className = 'attr-dot';
-        const dotColor = CONFIG.attributes[char.attribute] || '#888';
-        attrDot.style.color = dotColor;
-        attrDot.style.background = dotColor;
-        li.appendChild(attrDot);
+        // 0. 属性の印
+        li.appendChild(createAttrDot(char.attribute));
 
         // 1. お気に入りスター
         // お気に入りは char.position をキーにする（CharacterID は配列インデックスに
@@ -966,7 +1092,7 @@ function updateList(resetSelect=false) {
         const favStar = document.createElement('span');
         favStar.className = 'fav-star' + (isFav ? ' is-fav' : '');
         favStar.textContent = isFav ? '★' : '☆';
-        makeKeyboardButton(favStar, I18N.t('btn.ariaFavStar'));
+        makeKeyboardButton(favStar, `${char.name} ${I18N.t('btn.ariaFavStar')}`);
         favStar.setAttribute('aria-pressed', isFav ? 'true' : 'false');
         favStar.onclick = (e) => {
             e.stopPropagation();
@@ -990,8 +1116,21 @@ function updateList(resetSelect=false) {
 
         // 3. キャラ名
         const nameSpan = document.createElement('span');
-        nameSpan.textContent = char.name;
         nameSpan.className = 'list-name';
+        nameSpan.title = char.name;
+        // 英語は「肩書: キャラ名」の順。幅が足りない時に肩書の方を縮めて、誰なのかが残るようにする
+        const colon = I18N.locale === 'en' ? char.name.indexOf(': ') : -1;
+        if (colon > 0) {
+            nameSpan.classList.add('is-split');
+            [['list-name-title', char.name.slice(0, colon + 2)], ['list-name-chara', char.name.slice(colon + 2)]].forEach(([cls, text]) => {
+                const part = document.createElement('span');
+                part.className = cls;
+                part.textContent = text;
+                nameSpan.appendChild(part);
+            });
+        } else {
+            nameSpan.textContent = char.name;
+        }
         applyHighlightDOM(nameSpan, highlightKeywords);
         li.appendChild(nameSpan);
 
@@ -1035,6 +1174,7 @@ function updateList(resetSelect=false) {
 
         li.onclick = () => { 
             pushHistoryForCharacter(char.position);
+            userPicked = true;
             tabMode = 0; 
             showDetail(char, highlightKeywords); 
             selectedIdx = idx; 
@@ -1058,15 +1198,22 @@ function updateList(resetSelect=false) {
 
     // フィルタ結果の先頭（または選択中）を表示
     if(filtered.length) {
-        if(resetSelect) selectedIdx = 0;
+        const keep = !resetSelect || (keepPicked && userPicked);
+        const keptIdx = keep ? filtered.findIndex(c => c.position === selectedPos) : -1;
+        if (keptIdx !== -1) {
+            selectedIdx = keptIdx;
+        } else {
+            if (resetSelect) selectedIdx = 0;
+            userPicked = false;
+        }
         selectedIdx = Math.min(Math.max(selectedIdx, 0), filtered.length - 1);
         showDetail(filtered[selectedIdx], highlightKeywords);
         highlightSelected();
+        if (resetSelect && keptIdx !== -1) centerSelectedInList();
     } else {
         // 空状態メッセージ
         if (characters.length > 0) {
-            ELS.list.innerHTML = `<li class="loading-state is-column">${I18N.t('msg.noResults')}<span class="loading-sub">${I18N.t('msg.noResultsSub')}</span></li>`;
-            ELS.detail.innerHTML = `<div class="empty-state"><div class="empty-state-icon">&#128270;</div>${I18N.t('msg.noResults')}</div>`;
+            renderNoResults();
         }
         if (ELS.captureBtn) ELS.captureBtn.classList.add('is-hidden');
         if (ELS.compareBtn) ELS.compareBtn.classList.add('is-hidden');
@@ -1080,11 +1227,58 @@ function updateList(resetSelect=false) {
 }
 
 /**
+ * 0件の画面。何のせいで0件なのかに合わせた案内と、条件をまとめて解除するボタンを出す
+ */
+function renderNoResults() {
+    const filters = countFilters();
+    const noFavorites = showFavoritesOnly && !favorites.size;
+    const onlyQuery = filters === 1 && ELS.filter.value.trim();
+    const message = I18N.t(noFavorites ? 'msg.noFavorites' : 'msg.noResults');
+    const hint = I18N.t(noFavorites ? 'msg.noFavoritesSub' : onlyQuery ? 'msg.noResultsQuery' : 'msg.noResultsSub');
+
+    ELS.list.innerHTML = `<li class="loading-state is-column">${message}<span class="loading-sub">${hint}</span></li>`;
+    ELS.detail.innerHTML = `<div class="empty-state"><div class="empty-state-icon">&#128270;</div>${message}</div>`;
+    if (!filters) return;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'no-results-clear';
+    btn.textContent = I18N.t('btn.clearConditions');
+    btn.onclick = () => {
+        clearAllFilters();
+        if (usingKeyboard) ELS.list.children[selectedIdx]?.focus({ preventScroll: true });
+    };
+    ELS.list.firstElementChild.appendChild(btn);
+}
+
+/**
+ * 一覧の枠の中だけを動かして、選択中の行を中央に出す（scrollIntoView だとスマホではページごと動く）
+ */
+function centerSelectedInList() {
+    const li = ELS.list.children[selectedIdx];
+    if (!li) return;
+    const listRect = ELS.list.getBoundingClientRect();
+    const liRect = li.getBoundingClientRect();
+    ELS.list.scrollTop += (liRect.top - listRect.top) - (listRect.height - liRect.height) / 2;
+}
+
+/**
  * URLオブジェクトを人間が読める文字列に変換する
- * （日本語の%エンコードと、区切りカンマの %2C を元の文字に戻す）
+ * （日本語の%エンコードと、区切りの , と : を元の文字に戻す）
  */
 function toDisplayUrl(url) {
-    return decodeURI(url.toString()).replace(/%2C/gi, ',');
+    return decodeURI(url.toString()).replace(/%2C/gi, ',').replace(/%3A/gi, ':');
+}
+
+/**
+ * 今の URL を書き換える（履歴は増やさない）。
+ * Safari は短時間に書き換えすぎると例外を出すため、変わらない時は呼ばず、失敗しても表示は続ける
+ */
+function replaceUrl(url) {
+    const next = toDisplayUrl(url);
+    if (next === toDisplayUrl(new URL(window.location))) return;
+    try { window.history.replaceState({}, '', next); }
+    catch (e) { console.warn('replaceState failed:', e); }
 }
 
 /**
@@ -1093,6 +1287,11 @@ function toDisplayUrl(url) {
  */
 function syncUrlWithFilters() {
     const url = new URL(window.location);
+    // 検索語・グループ・名前・効果は言語ごとの表記なので、開いた人の言語が違うと0件になる。言語も URL に入れる
+    const localeDependent = ELS.filter.value.trim() || selectedGroups.size || selectedNames.size || selectedEffects.size;
+    if (!url.searchParams.has('lang') && (I18N.locale !== I18N.DEFAULT_LOCALE || localeDependent)) {
+        url.search = new URLSearchParams([['lang', I18N.locale], ...url.searchParams]).toString();
+    }
     const sp = url.searchParams;
     const setOrDel = (key, val) => { if (val) sp.set(key, val); else sp.delete(key); };
 
@@ -1105,11 +1304,11 @@ function syncUrlWithFilters() {
     setOrDel('name', [...selectedNames].join(','));
     setOrDel('effect', [...selectedEffects].join(','));
     setOrDel('em', effectMode === 'or' ? 'or' : '');
-    setOrDel('et', effectTarget);
+    setOrDel('et', isTargetOnly() ? effectTarget : '');
     setOrDel('fav', showFavoritesOnly ? '1' : '');
     setOrDel('sort', positionSorted ? 'pos' : '');
 
-    window.history.replaceState({}, '', toDisplayUrl(url));
+    replaceUrl(url);
 }
 
 /**
@@ -1158,6 +1357,43 @@ function comboBlock(combo) {
 }
 
 /**
+ * 覚醒で変わった所の印付け
+ * 文を数値・カタカナ・漢字などのまとまりに分けて前後を比べ（最長共通部分列）、
+ * 覚醒後にだけある部分を、数値の変化と文言の追加に分けて私用領域の文字で囲む。
+ * 囲みは escapeHtml と replaceDynamicValues を通した後に renderDiffMarks で <span> にする
+ */
+const DIFF_TOKEN = /\{[^}]*\}|[\d.,]+|[ァ-ヶー]+|[一-龠々]+|[A-Za-z']+|\s+|[ぁ-ん]+|./gsu;
+
+function markAwakenedDiff(before, after) {
+    if (!before || !after || before === after) return after;
+    const a = before.match(DIFF_TOKEN), b = after.match(DIFF_TOKEN);
+    const lcs = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
+    for (let i = a.length - 1; i >= 0; i--) {
+        for (let j = b.length - 1; j >= 0; j--) {
+            lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+        }
+    }
+    const runs = [];
+    for (let i = 0, j = 0; j < b.length;) {
+        if (i < a.length && a[i] === b[j]) { runs.push([false, b[j++]]); i++; }
+        else if (i < a.length && lcs[i + 1][j] >= lcs[i][j + 1]) i++;
+        else if (runs.length && runs[runs.length - 1][0]) runs[runs.length - 1][1] += b[j++];
+        else runs.push([true, b[j++]]);
+    }
+    return runs.map(([changed, text]) => {
+        if (!changed || !text.trim()) return text;
+        const isNumber = /^(\{[^}]*\}|[\d.,]+)$/.test(text);
+        return `${isNumber ? '\uE000' : '\uE001'}${text}\uE002`;
+    }).join('');
+}
+
+function renderDiffMarks(html) {
+    return html.replace(/\uE000/g, '<span class="diff-num">')
+        .replace(/\uE001/g, '<span class="diff-add">')
+        .replace(/\uE002/g, '</span>');
+}
+
+/**
  * スキル情報のHTMLブロック生成（覚醒前・後を併記）
  */
 function skillBlockBothInline(arr, isMagic=false) {
@@ -1173,13 +1409,13 @@ function skillBlockBothInline(arr, isMagic=false) {
                 return `<div>${skillName ? `<b>${skillName}</b><br>` : ""}${text}</div>`;
             }
             const normal = replaceDynamicValues(escapeHtml(skill.normal || ""), type);
-            const awakened = replaceDynamicValues(escapeHtml(skill.awakened || ""), type);
+            const awakened = renderDiffMarks(replaceDynamicValues(escapeHtml(markAwakenedDiff(skill.normal, skill.awakened || "")), type));
             
             if (awakened) {
                 return `<div>${skillName ? `<b>${skillName}</b><br>` : ""}
-                  <span class="effect-label normal-label">${I18N.t('label.normal')}</span>${normal}
+                  <div class="effect-row"><span class="effect-label normal-label">${I18N.t('label.normal')}</span><div class="effect-text">${normal}</div></div>
                   <div class="effect-divider"></div>
-                  <span class="effect-label awakened-label">${I18N.t('label.awakened')}</span>${awakened}
+                  <div class="effect-row"><span class="effect-label awakened-label">${I18N.t('label.awakened')}</span><div class="effect-text">${awakened}</div></div>
                 </div>`;
             } else {
                 return `<div>${skillName ? `<b>${skillName}</b><br>` : ""}${normal}</div>`;
@@ -1255,7 +1491,7 @@ function buildCharDetailHtml(char) {
     <div class="char-detail-wrap" style="--attr-color:${attrColor};">
         <div class="char-hero${imageHtml ? ' has-image' : ''}">
             ${imageHtml}
-            <div class="char-title">${escapeHtml(char.name)}</div>
+            <div class="char-title" role="heading" aria-level="2">${escapeHtml(char.name)}</div>
         </div>
 
         <div class="char-info-grid">
@@ -1284,11 +1520,12 @@ function buildCharDetailHtml(char) {
             <div class="char-info-row-bottom">
                 <div class="char-info-item char-info-wide">
                     <span class="char-label">${I18N.t('label.group')}</span>
-                    <span class="char-value char-value-plain">${(char.group || []).map(escapeHtml).join(', ')}</span>
+                    <span class="info-chips">${(char.group || []).map(g => `<span class="info-chip">${escapeHtml(g)}</span>`).join('')}</span>
                 </div>
                 <div class="char-info-item char-info-wide">
                     <span class="char-label">${I18N.t('label.arousal')}</span>
-                    <span class="char-value char-value-plain">${escapeHtml(tArousal(char.arousal))}</span>
+                    <ol class="info-chips">${tArousal(char.arousal).split('→').filter(Boolean).map((step, i, steps) =>
+                        `<li class="arousal-step"><span class="info-chip">${escapeHtml(step)}</span>${i < steps.length - 1 ? '→' : ''}</li>`).join('')}</ol>
                 </div>
             </div>
         </div>`;
@@ -1305,7 +1542,7 @@ function buildCharDetailHtml(char) {
         if (!content) return "";
         return `
         <div class="char-section" data-field="${field}">
-            <div class="char-section-title">${I18N.t(titleKey)}</div>
+            <div class="char-section-title" role="heading" aria-level="3">${I18N.t(titleKey)}</div>
             <div class="char-section-content">${content}</div>
         </div>`;
     };
@@ -1314,7 +1551,7 @@ function buildCharDetailHtml(char) {
     const comboContent = comboBlock(char.combo);
     const comboSection = comboContent ? `
         <div class="char-section" data-field="combo">
-            <div class="char-section-title">${I18N.t('section.combo')}</div>
+            <div class="char-section-title" role="heading" aria-level="3">${I18N.t('section.combo')}</div>
             <div class="char-section-content">${comboContent}</div>
         </div>` : "";
 
@@ -1370,18 +1607,15 @@ function findSimilarCharacters(char) {
 function similarSection(char) {
     const similar = findSimilarCharacters(char);
     if (!similar.length) return "";
-    const items = similar.map(({ char: c, shared }) => {
-        const dotColor = CONFIG.attributes[c.attribute] || '#888';
-        return `
+    const items = similar.map(({ char: c, shared }) => `
             <button type="button" class="similar-item" data-pos="${escapeHtml(String(c.position))}">
-                <span class="attr-dot" style="--attr-color:${dotColor};"></span>
+                ${createAttrDot(c.attribute).outerHTML}
                 <span class="similar-name">${escapeHtml(c.name)}</span>
                 <span class="similar-shared">${shared.map(escapeHtml).join(' / ')}</span>
-            </button>`;
-    }).join('');
+            </button>`).join('');
     return `
         <div class="char-section similar-section">
-            <div class="char-section-title">${I18N.t('section.similar')}</div>
+            <div class="char-section-title" role="heading" aria-level="3">${I18N.t('section.similar')}</div>
             <div class="char-section-content similar-list">${items}</div>
         </div>`;
 }
@@ -1437,19 +1671,13 @@ function openCharacterByPosition(pos, push = true) {
     if (idx === -1) return;
 
     selectedIdx = idx;
+    userPicked = true;
     tabMode = 0;
     showDetail(lastFiltered[idx], getCurrentHighlightKeywords());
     highlightSelected();
-
-    // scrollIntoView だとスマホではページごと一覧までスクロールしてしまうため、一覧の枠の中だけ動かす
-    const li = ELS.list.children[idx];
-    if (li) {
-        const listRect = ELS.list.getBoundingClientRect();
-        const liRect = li.getBoundingClientRect();
-        ELS.list.scrollTop += (liRect.top - listRect.top) - (listRect.height - liRect.height) / 2;
-    }
+    centerSelectedInList();
     const detailTop = ELS.detail.getBoundingClientRect().top;
-    if (detailTop < 0) window.scrollBy({ top: detailTop - 12, behavior: 'smooth' });
+    if (detailTop < 0) window.scrollBy({ top: detailTop - 12, behavior: scrollMotion() });
 }
 
 /**
@@ -1474,14 +1702,16 @@ function showDetail(char, filter = []) {
         } else {
             url.searchParams.delete('cmp');
         }
-        window.history.replaceState({}, '', toDisplayUrl(url));
+        replaceUrl(url);
     }
 
     // 2体比較: ピン留めキャラがあれば 左=ピン留め / 右=現在選択 の並列表示
     if (compareChar && compareChar !== char) {
         ELS.detail.innerHTML = `<div class="compare-wrap">${buildCharDetailHtml(compareChar)}${buildCharDetailHtml(char)}</div>`;
     } else {
-        ELS.detail.innerHTML = buildCharDetailHtml(char);
+        const hint = compareChar
+            ? `<p class="compare-hint">${escapeHtml(I18N.t('msg.compareWaiting', { name: compareChar.name }))}</p>` : '';
+        ELS.detail.innerHTML = hint + buildCharDetailHtml(char);
     }
 
     // --- タブ生成 ---
@@ -1495,15 +1725,143 @@ function showDetail(char, filter = []) {
     </div>`);
     ELS.detail.prepend(tabRange);
     
-    document.getElementById('tab-both').onclick = () => { tabMode = 0; showDetail(char, filter); };
-    document.getElementById('tab-normal').onclick = () => { tabMode = 1; showDetail(char, filter); };
-    document.getElementById('tab-awakened').onclick = () => { tabMode = 2; showDetail(char, filter); };
+    ['tab-both', 'tab-normal', 'tab-awakened'].forEach((id, mode) => {
+        document.getElementById(id).onclick = () => {
+            tabMode = mode;
+            showDetail(char, filter);
+            if (usingKeyboard) document.getElementById(id).focus({ preventScroll: true });
+        };
+    });
 
     // 生成後のDOMに対してハイライト適用
     applyHighlightDOM(ELS.detail, filter);
+    hideTermTip();
+    const shown = compareChar && compareChar !== char ? [compareChar, char] : [char];
+    ELS.detail.querySelectorAll('.char-detail-wrap').forEach((wrap, i) => annotateTerms(wrap, shown[i]));
 
     if (ELS.captureBtn) ELS.captureBtn.classList.remove('is-hidden');
     updateCompareBtn();
+}
+
+/**
+ * 効果名から、説明の辞書（i18n の terms）の見出しを返す。無ければ null
+ * 『闘気(ダメージ)』のような ( ) 付きは、そのままで無ければ ( ) を除いて引く
+ */
+function termKeyOf(name) {
+    const terms = I18N.t('terms');
+    if (typeof terms !== 'object') return null;
+    return [name, name.replace(/\s*\([^()]*\)$/, '')].find(k => Object.hasOwn(terms, k)) || null;
+}
+
+/**
+ * 本文の『効果名』のうち説明があるものを、説明を出せる .term にする。
+ * 効果名は数値や覚醒の下線などの <span> をまたぐことがあるため、テキストノードをつないで照合する
+ */
+function annotateTerms(root, char) {
+    // 英語の本文には『』が無いので、そのキャラの効果名（effects）を直接探す
+    let pattern = /[『「]([^『』「」]+)[』」]/g;
+    if (I18N.locale === 'en') {
+        const names = (char.effects || []).filter(termKeyOf).sort((a, b) => b.length - a.length)
+            .map(n => n.replace(CONFIG.REGEX.unsafeChars, '\\$&'));
+        if (!names.length) return;
+        pattern = new RegExp(`\\b(${names.join('|')})(?![A-Za-z]| RES)`, 'g');
+    }
+
+    root.querySelectorAll('.char-section-content').forEach(content => {
+        const nodes = [];
+        const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, {
+            acceptNode: node => node.parentElement.closest('b, .effect-label') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+        });
+        while (walker.nextNode()) nodes.push(walker.currentNode);
+
+        let text = '';
+        const starts = nodes.map(n => { const start = text.length; text += n.nodeValue; return start; });
+        const matches = [...text.matchAll(pattern)]
+            .map(m => ({ from: m.index, to: m.index + m[0].length, name: m[1], key: termKeyOf(m[1]) }))
+            .filter(m => m.key);
+
+        // 後ろから包む。splitText で前側のノードはそのまま残るので、starts がずれない
+        matches.reverse().forEach(m => {
+            for (let i = nodes.length - 1; i >= 0; i--) {
+                const a = Math.max(m.from, starts[i]) - starts[i];
+                const b = Math.min(m.to, starts[i] + nodes[i].nodeValue.length) - starts[i];
+                if (a >= b) continue;
+                const part = nodes[i].splitText(a);
+                part.splitText(b - a);
+                const span = document.createElement('span');
+                span.className = 'term';
+                span.dataset.term = m.key;
+                span.dataset.name = m.name;
+                part.replaceWith(span);
+                span.appendChild(part);
+                // Tab で止まるのは1つの効果名につき1か所にする
+                if (starts[i] + a === m.from) makeKeyboardButton(span);
+            }
+        });
+    });
+}
+
+/**
+ * 効果の説明の吹き出し。マウスは重ねると出て、クリックかタップで出したままにする
+ */
+let termTipAnchor = null;
+let termTipPinned = false;
+
+function hideTermTip() {
+    document.getElementById('term-tip')?.remove();
+    termTipAnchor?.removeAttribute('aria-describedby');
+    termTipAnchor = null;
+    termTipPinned = false;
+}
+
+function showTermTip(anchor) {
+    hideTermTip();
+    const tip = document.createElement('div');
+    tip.id = 'term-tip';
+    tip.setAttribute('role', 'tooltip');
+    const name = document.createElement('b');
+    name.textContent = anchor.dataset.name;
+    const desc = document.createElement('p');
+    desc.textContent = I18N.t('terms')[anchor.dataset.term];
+    tip.append(name, desc);
+    document.body.appendChild(tip);
+
+    // 効果名の下に出し、入らなければ上に出す。左右は画面内に収める
+    const EDGE = 8;
+    const box = anchor.getClientRects()[0];
+    const left = Math.min(box.left, document.documentElement.clientWidth - tip.offsetWidth - EDGE);
+    const below = box.bottom + EDGE;
+    const fitsBelow = below + tip.offsetHeight <= window.innerHeight - EDGE;
+    tip.style.left = `${Math.max(EDGE, left)}px`;
+    tip.style.top = `${fitsBelow ? below : Math.max(EDGE, box.top - tip.offsetHeight - EDGE)}px`;
+
+    termTipAnchor = anchor;
+    anchor.setAttribute('aria-describedby', 'term-tip');
+}
+
+function setupTermTips() {
+    ELS.detail.addEventListener('pointerover', (e) => {
+        const term = e.target.closest('.term');
+        if (e.pointerType === 'mouse' && term && !termTipPinned) showTermTip(term);
+    });
+    ELS.detail.addEventListener('pointerout', (e) => {
+        if (e.pointerType === 'mouse' && e.target.closest('.term') && !termTipPinned) hideTermTip();
+    });
+    document.addEventListener('click', (e) => {
+        const term = e.target.closest('.term');
+        if (!term) {
+            if (!e.target.closest('#term-tip')) hideTermTip();
+            return;
+        }
+        const wasPinned = termTipPinned && termTipAnchor === term;
+        hideTermTip();
+        if (!wasPinned) {
+            showTermTip(term);
+            termTipPinned = true;
+        }
+    });
+    window.addEventListener('scroll', hideTermTip, { passive: true, capture: true });
+    window.addEventListener('resize', hideTermTip);
 }
 
 /**
@@ -1558,7 +1916,8 @@ function takePrefetched(url) {
  */
 async function fetchCharacterData(knownLastModified) {
     // ロケール別データを優先。キャッシュキーもロケール別に分ける
-    let dataUrl = localeDataUrl('all_characters', undefined, 'bin');
+    const localeUrl = localeDataUrl('all_characters', undefined, 'bin');
+    let dataUrl = localeUrl;
     const cacheKeyData = `kage_char_data_v3_${I18N.dataLocale}`;
     const cacheKeyTime = `kage_char_time_v3_${I18N.dataLocale}`;
     // ロケール別ファイルが無ければ ja データにフォールバック。
@@ -1582,8 +1941,9 @@ async function fetchCharacterData(knownLastModified) {
     console.log("Downloading new data...");
     const resp = await fetchWithFallback('GET');
     const data = await KageData.decode(await resp.arrayBuffer());
-    if (!Array.isArray(data)) throw new Error("Invalid character data");
-    saveCharacterCache(cacheKeyData, cacheKeyTime, data, resp.headers.get('Last-Modified'));
+    if (!Array.isArray(data) || !data.length) throw new Error("Invalid character data");
+    // ja で代用した時は保存しない（保存すると、次からも表示中の言語のデータとして使われてしまう）
+    if (dataUrl === localeUrl) saveCharacterCache(cacheKeyData, cacheKeyTime, data, resp.headers.get('Last-Modified'));
     return data;
 }
 
@@ -1617,21 +1977,26 @@ async function loadCharacters() {
     isLoadingCharacters = true;
 
     try {
-        const cachedData = localStorage.getItem(`kage_char_data_v3_${I18N.dataLocale}`);
+        const cachedData = safeGetItem(`kage_char_data_v3_${I18N.dataLocale}`);
         let cached = null;
         if (cachedData) {
             try { cached = JSON.parse(cachedData); }
             catch (parseErr) { console.error("Cache parse failed:", parseErr); }
-            if (!Array.isArray(cached)) cached = null;
+            if (!Array.isArray(cached) || !cached.length) cached = null;
         }
 
         if (cached) {
-            characters = cached;
-            prepareSearchData();
-            initButtons();
-            handleUrlParameter();
-            revalidateCharacters(localStorage.getItem(`kage_char_time_v3_${I18N.dataLocale}`));
-            return;
+            try {
+                characters = cached;
+                prepareSearchData();
+                initButtons();
+                handleUrlParameter();
+                revalidateCharacters(safeGetItem(`kage_char_time_v3_${I18N.dataLocale}`));
+                return;
+            } catch (cacheErr) {
+                // 保存済みデータが壊れていて表示できない場合は、下でサーバーから取り直す
+                console.error("Cached character data is broken:", cacheErr);
+            }
         }
 
         characters = await fetchCharacterData();
@@ -1677,12 +2042,22 @@ function applyUpdatedCharacters(data) {
     const selectedPos = lastFiltered[selectedIdx]?.position;
     const comparePos = compareChar?.position;
 
-    characters = data;
-    prepareSearchData();
-    initButtons();
-    applyFilterStateToButtons();
-    compareChar = comparePos == null ? null : (characters.find(c => c.position === comparePos) || null);
-    updateList(false);
+    const show = (list) => {
+        characters = list;
+        prepareSearchData();
+        initButtons();
+        applyFilterStateToButtons();
+        compareChar = comparePos == null ? null : (characters.find(c => c.position === comparePos) || null);
+        updateList(false);
+    };
+    const previous = characters;
+    try {
+        show(data);
+    } catch (err) {
+        // 新しいデータが壊れていて表示できない場合は、表示中だったデータに戻す
+        show(previous);
+        throw err;
+    }
 
     const idx = lastFiltered.findIndex(c => c.position === selectedPos);
     if (idx !== -1 && idx !== selectedIdx) {
@@ -1756,20 +2131,36 @@ function prepareSearchData() {
     characters.forEach(c => {
         // 項目指定検索用：フィールド別の正規化済みテキスト（JSONキー名を含まない）
         c._fieldSearch = {};
+        c._fieldPlain = {};
         FIELD_KEYS.forEach(f => {
             c._fieldSearch[f] = normalizeSearchText(extractText(c[f]));
+            // 変動値 {最小, 最大} の「,」で効果名の照合が切れないよう、数値1つにしたもの
+            c._fieldPlain[f] = c._fieldSearch[f].replace(CONFIG.REGEX.dynamicVal, '$2');
         });
+
+        // 名前検索用。image は en/tw のデータだけが持つ日本語名
+        const aliasText = Array.isArray(c.aliases) ? c.aliases.join(' ') : (c.aliases || '');
+        c._nameSearch = normalizeSearchText([c.name, c.image].filter(Boolean).join('|'));
+        c._aliasSearch = normalizeSearchText(aliasText);
+        c._nameLoose = looseName(`${c._nameSearch}|${c._aliasSearch}`);
 
         // 全文検索用文字列の生成（必要なフィールドのみ結合し、誤検索・肥大化を防ぐ）
         c._search = normalizeSearchText([
             c.name,
+            c.image,
             c.attribute,
             c.role,
+            c.gacha,
+            c.rarity,
+            // 画面に出ている言葉（en/tw の表示名）でも当たるようにする
+            tData('attribute', c.attribute),
+            tData('role', c.role),
+            tData('gacha', c.gacha),
             String(c.position || ''),
             c.arousal || '',
             tArousal(c.arousal),
             (c.group || []).join(' '),
-            c.aliases ? (Array.isArray(c.aliases) ? c.aliases.join(' ') : c.aliases) : '',
+            aliasText,
             FIELD_KEYS.map(f => c._fieldSearch[f]).join(' '),
             // 本文は「攻撃力を15秒間30%アップ」なので、「攻撃力アップ」でも当たるよう効果名を足す
             (c.effect_tags || []).map(effectTagName).join(' ')
@@ -1788,11 +2179,15 @@ function prepareSearchData() {
         c._effectAny = new Set(c._effects);
         c._effectTags.forEach(t => c._effectAny.add(effectTagName(t)));
 
+        c._effectNames = new Set([...c._effectAny].map(normalizeSearchText));
+
         // 似た性能のキャラ用の特徴: 対象付きの効果。対象付きのタグが無い効果は "*:効果名" で足す
         const tagged = new Set([...c._effectTags].map(effectTagName));
         c._simFeatures = new Set(c._effectTags);
         c._effects.forEach(e => { if (!tagged.has(e)) c._simFeatures.add(`*:${e}`); });
     });
+
+    spacedEffects = new Set(characters.flatMap(c => [...c._effectNames]).filter(e => e.includes(' ')));
 
     const featureCounts = new Map();
     characters.forEach(c => c._simFeatures.forEach(f => featureCounts.set(f, (featureCounts.get(f) || 0) + 1)));
@@ -1866,7 +2261,7 @@ function showNewCharsToast(added) {
  * 「そのキャラの position」に変換し、以後は position をキーとして扱う。
  */
 function migrateFavoritesToPosition() {
-    if (localStorage.getItem('kage_fav_migrated_v2')) return;
+    if (safeGetItem('kage_fav_migrated_v2')) return;
     safeSetItem('kage_fav_migrated_v2', '1');
     if (!favorites.size) return;
 
@@ -1907,7 +2302,11 @@ function handleUrlParameter() {
     readSet('name', selectedNames);
     readSet('effect', selectedEffects);
     if (params.get('em') === 'or') effectMode = 'or';
-    if (EFFECT_TARGETS.includes(params.get('et'))) effectTarget = params.get('et');
+    if (EFFECT_TARGETS.includes(params.get('et'))) {
+        effectTarget = params.get('et');
+        // 以前の共有URLは、対象が全部の効果に共通だった（effect=防御力ダウン&et=enemy）
+        selectedEffects = new Set([...selectedEffects].map(e => effectKeyTarget(e) ? e : effectKey(e)));
+    }
     if (params.get('fav') === '1') showFavoritesOnly = true;
     if (params.get('sort') === 'pos') positionSorted = true;
     const q = params.get('q');
@@ -1943,6 +2342,7 @@ function handleUrlParameter() {
             const idx = lastFiltered.findIndex(c => String(c.position) === targetPos);
             if (idx !== -1) {
                 selectedIdx = idx;
+                userPicked = true;
                 showDetail(targetChar, []);
                 highlightSelected();
                 
@@ -1973,7 +2373,7 @@ function applyFilterStateToButtons() {
         if (!container) return;
         container.querySelectorAll('.group-btn').forEach(btn => {
             if (btn.id) return; // effect-mode-btn などの特殊ボタンを除外
-            btn.classList.toggle('active', set.has(btn.dataset.value));
+            setPressed(btn, set.has(btn.dataset.value));
         });
     };
     setActive(ELS.gachaBtns, selectedGachas);
@@ -2031,18 +2431,20 @@ function customSort(a, b, type) {
 
 /**
  * 絞り込みボタン群を描画する。クリックで selectedSet をトグルして一覧を更新する
- * data-value に正規値を持たせ、表示（label）と切り離す
+ * data-value に正規値を持たせ、表示（label）と切り離す。selectedSet に入れる値が正規値と違う時は keyOf で変える
  */
-function renderFilterButtons(container, values, selectedSet, label = v => v) {
+function renderFilterButtons(container, values, selectedSet, label = v => v, keyOf = v => v) {
     values.forEach(v => {
         const btn = document.createElement('button');
         btn.textContent = label(v);
         btn.className = "group-btn";
         btn.dataset.value = v;
+        setPressed(btn, selectedSet.has(keyOf(v)));
         btn.onclick = () => {
-            btn.classList.toggle('active');
-            if (selectedSet.has(v)) selectedSet.delete(v); else selectedSet.add(v);
-            updateList(true);
+            const key = keyOf(v);
+            if (selectedSet.has(key)) selectedSet.delete(key); else selectedSet.add(key);
+            setPressed(btn, selectedSet.has(key));
+            updateList(true, true);
         };
         container.appendChild(btn);
     });
@@ -2081,14 +2483,16 @@ function setupEffectButtons() {
     modeBtn.id = "effect-mode-btn";
     modeBtn.textContent = effectMode === 'and' ? I18N.t('effect.modeAnd') : I18N.t('effect.modeOr');
     modeBtn.className = "group-btn";
+    modeBtn.type = 'button';
     modeBtn.onclick = () => {
         effectMode = (effectMode === 'and') ? 'or' : 'and';
         modeBtn.textContent = effectMode === 'and' ? I18N.t('effect.modeAnd') : I18N.t('effect.modeOr');
-        updateList(true);
+        updateList(true, true);
     };
     container.appendChild(modeBtn);
 
-    // 対象の切り替え（単一選択）。切り替えるとその対象に付く効果だけを並べ直す
+    // 対象の切り替え（単一選択）。切り替えるとその対象に付く効果だけを並べ直す。
+    // 選んだ効果は押した時の対象ごと覚えるので、「敵: 防御力ダウン」と「味方: 攻撃力アップ」を同時に選べる
     const targetRow = document.createElement('div');
     targetRow.className = 'effect-target-row';
     targetRow.setAttribute('role', 'group');
@@ -2102,43 +2506,69 @@ function setupEffectButtons() {
             if (effectTarget === t) return;
             effectTarget = t;
             setupEffectButtons();
-            updateList(true);
+            updateList(true, true);
+            if (usingKeyboard) ELS.effectBtns.querySelector('.effect-target-btn.active').focus({ preventScroll: true });
         };
         targetRow.appendChild(btn);
     });
     container.appendChild(targetRow);
 
-    const buffs = new Set(), stats = new Set(), onTarget = new Set(selectedEffects);
+    const buffs = new Set(), stats = new Set(), actions = new Set(), onTarget = new Set();
     characters.forEach(c => {
         (c._effects || []).forEach(e => buffs.add(e));
         c._effectTags.forEach(t => {
             const name = effectTagName(t);
-            if (!c._effects.includes(name)) stats.add(name);
+            if (ACTION_EFFECTS.has(name)) actions.add(name);
+            else if (!c._effects.includes(name)) stats.add(name);
             if (t.startsWith(effectTarget + ':')) onTarget.add(name);
         });
     });
-    // 対象を選んでいるときは、その対象に付く効果だけを出す（選択中のものは解除できるよう残す）
-    const shown = e => !effectTarget || onTarget.has(e);
-    const statList = [...stats].filter(shown).sort();
-    const buffList = [...buffs].filter(shown).sort();
 
-    [['effect.headStat', statList], ['effect.headBuff', buffList]].forEach(([key, list]) => {
+    [['effect.headStat', stats], ['effect.headAction', actions], ['effect.headBuff', buffs]].forEach(([key, names]) => {
+        // 対象を選んでいるときは、その対象に付く効果だけを出す
+        const list = [...names].filter(e => !effectTarget || onTarget.has(e)).sort();
         if (list.length === 0) return;
         const head = document.createElement('div');
         head.className = 'effect-section-head';
         head.textContent = I18N.t(key);
         container.appendChild(head);
-        renderFilterButtons(container, list, selectedEffects);
+        renderFilterButtons(container, list, selectedEffects, e => e, effectKey);
     });
-    container.querySelectorAll('.group-btn[data-value]').forEach(btn =>
-        btn.classList.toggle('active', selectedEffects.has(btn.dataset.value)));
 }
 
 const EFFECT_TARGETS = ['self', 'ally', 'enemy'];
 const EFFECT_TARGET_LABEL = { '': 'effect.targetAll', self: 'effect.targetSelf', ally: 'effect.targetAlly', enemy: 'effect.targetEnemy' };
 
+// 「回復・解除」の見出しにまとめる効果（名前はキャラデータの生成コードが付けるもの。ja / en / tw）
+const ACTION_EFFECTS = new Set([
+    'HP回復', 'HP継続回復', 'SP回復', 'デバフ解除', '状態異常解除', 'バフ解除', 'シールド解除',
+    'HP Recovery', 'Continuous HP Recovery', 'SP Recovery', 'Debuff Removal', 'Status Ailment Removal', 'Buff Removal', 'Shield Removal',
+    '回復HP', '持續回復HP', '回復SP', '解除減益', '解除異常狀態', '解除增益', '解除護盾'
+]);
+
 function effectTagName(tag) {
     return tag.slice(tag.indexOf(':') + 1);
+}
+
+/**
+ * 効果ボタンを押した時に selectedEffects へ入れる値（今選んでいる対象を付ける）
+ */
+function effectKey(name) {
+    return effectTarget ? `${effectTarget}:${name}` : name;
+}
+
+/**
+ * selectedEffects の値に付いている対象（付いていなければ undefined）
+ */
+function effectKeyTarget(key) {
+    return EFFECT_TARGETS.find(t => key.startsWith(t + ':'));
+}
+
+/**
+ * 効果を選ばず、対象だけで絞り込んでいるか
+ */
+function isTargetOnly() {
+    return effectTarget !== '' && selectedEffects.size === 0;
 }
 
 
@@ -2168,6 +2598,26 @@ function loadHtml2Canvas() {
         });
     }
     return html2canvasPromise;
+}
+
+/**
+ * 覚醒で変わった文言 (.diff-add) を1文字ずつの要素に分ける（スクショ用の複製だけに使う）。
+ * html2canvas は折り返した行内要素の枠線を1つの四角として描くため、折り返さない単位にする
+ */
+function splitDiffForCapture(root) {
+    root.querySelectorAll('.diff-add').forEach(el => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walker.nextNode()) nodes.push(walker.currentNode);
+        nodes.forEach(node => {
+            node.replaceWith(...Array.from(node.nodeValue, ch => {
+                const span = document.createElement('span');
+                span.className = 'diff-char';
+                span.textContent = ch;
+                return span;
+            }));
+        });
+    });
 }
 
 /**
@@ -2341,6 +2791,7 @@ function setupCaptureButton() {
                 --accent-text: #b3a6ff !important;
                 --hit-color: #ff8a80 !important;
                 --hit-effect-color: #7fdbff !important;
+                --diff-line: rgba(240, 242, 248, 0.6) !important;
                 --error-color: #f88 !important;
                 --text-placeholder: #7c87a0 !important;
                 --brand-from: #c4b8ff !important;
@@ -2358,12 +2809,8 @@ function setupCaptureButton() {
                 max-height: 120px !important;
             }
             .capture-target .char-title {
-                color: var(--attr-color, var(--gold)) !important;
-                text-shadow: 0 0 26px !important;
-                font-size: 1.5rem !important;
-            }
-            .capture-target .char-section-title {
-                color: var(--attr-color, var(--accent)) !important;
+                font-family: "Hiragino Mincho ProN", "Yu Mincho", "YuMincho", "Noto Serif CJK JP", serif !important;
+                font-size: 1.75rem !important;
             }
             .capture-target .char-section-content {
                 font-size: 0.875rem !important;
@@ -2371,6 +2818,10 @@ function setupCaptureButton() {
             }
             .capture-target .char-info-row-top {
                 flex-wrap: nowrap !important;
+                gap: 12px !important;
+            }
+            .capture-target .effect-row {
+                flex-direction: row !important;
                 gap: 12px !important;
             }
             .capture-target .effect-label {
@@ -2397,17 +2848,20 @@ function setupCaptureButton() {
                 padding: 0 !important;
             }
 
-            /* デザイン装飾（text-shadow / セクションの光沢グラデ）は html2canvas で
-               にじみ・色ずれの原因になり得るため、キャプチャ時は無効化する。 */
-            .capture-target .char-title {
-                text-shadow: none !important;
+            /* html2canvas は下線を子要素に引き継がず、文字に重ねて描くため、枠線で引き直す
+               （.diff-char は splitDiffForCapture が作る1文字ずつの要素） */
+            .capture-target .diff-num,
+            .capture-target .diff-add {
+                text-decoration: none !important;
             }
-            .capture-target .char-section {
-                background: var(--bg-secondary) !important;
+            .capture-target .diff-num,
+            .capture-target .diff-char {
+                border-bottom: 1px solid var(--diff-line) !important;
             }
-            /* 見出し帯の半透明白は html2canvas で濃く描画されるため実色に置換する */
-            .capture-target .char-section-title {
-                background: #1d1d27 !important;
+
+            /* 押せる目印はスクショには不要 */
+            .capture-target .term {
+                background: transparent !important;
             }
 
             /* 検索ワードのヒット色付け (.hit) はスクショには不要なため、
@@ -2421,9 +2875,18 @@ function setupCaptureButton() {
                 border-radius: 0 !important;
             }
 
-            /* 「似た性能のキャラ」は画面内の移動用なのでスクショには入れない */
-            .capture-target .similar-section {
+            /* 「似た性能のキャラ」と比較の案内は画面の操作用なのでスクショには入れない */
+            .capture-target .similar-section,
+            .capture-target .compare-hint {
                 display: none !important;
+            }
+
+            /* スマホで撮っても2体を横に並べる */
+            .capture-target .compare-wrap {
+                display: grid !important;
+            }
+            .capture-target .compare-wrap .char-info-row-top {
+                flex-wrap: wrap !important;
             }
         `;
         document.head.appendChild(style);
@@ -2458,6 +2921,7 @@ function setupCaptureButton() {
                 pointerEvents: 'none'
             });
             clone.removeAttribute('id');
+            splitDiffForCapture(clone);
 
             // visibility:hidden の画像を除去（レイアウトずれ防止）
             clone.querySelectorAll('img').forEach(img => {
@@ -2703,8 +3167,11 @@ function setupCompactMenus() {
     const filterArea = document.getElementById('filter-area');
     if (filterBtn && filterArea) {
         filterBtn.onclick = () => {
-            filterArea.classList.toggle('is-open');
+            const open = filterArea.classList.toggle('is-open');
             updateToggleBtnCounts();
+            // 長いパネルの途中で閉じると一覧が画面の上へ外れるため、一覧の列の先頭へ戻す
+            const side = document.getElementById('side');
+            if (!open && side.getBoundingClientRect().top < 0) side.scrollIntoView({ block: 'start' });
         };
     }
     updateToggleBtnCounts();
@@ -2741,7 +3208,7 @@ function setupThemeControl() {
         else delete document.documentElement.dataset.theme;
         if (meta) meta.content = theme === 'light' ? '#f3f3f8' : '#0a0a0f';
     };
-    const initial = localStorage.getItem('kage_theme') === 'light' ? 'light' : 'dark';
+    const initial = safeGetItem('kage_theme') === 'light' ? 'light' : 'dark';
     select.value = initial;
     apply(initial);
     select.addEventListener('change', () => {
@@ -2758,7 +3225,7 @@ function setupFontSizeControl() {
         document.documentElement.style.fontSize = scale;
     };
 
-    const saved = localStorage.getItem('kage_font_scale');
+    const saved = safeGetItem('kage_font_scale');
     const initial = FONT_SCALE_MAP[saved] ? saved : 'medium';
     ELS.fontSizeSelect.value = initial;
     applyScale(initial);
@@ -2783,7 +3250,7 @@ function setupListHeightControl() {
         opt.textContent = I18N.t('level.heightUnit', { n: opt.value });
     });
 
-    const saved = localStorage.getItem('kage_list_height');
+    const saved = safeGetItem('kage_list_height');
     if (saved) ELS.listHeightSelect.value = saved;
 
     const updateHeight = () => {
@@ -2792,7 +3259,7 @@ function setupListHeightControl() {
         
         if (val === 'auto') {
             // PC画面では残り高さを計算して埋める
-            if (window.innerWidth >= 900) {
+            if (window.matchMedia('(min-width: 900px) and (min-height: 501px)').matches) {
                 const rect = ELS.list.getBoundingClientRect();
                 const available = window.innerHeight - rect.top - 20;
                 ELS.list.style.setProperty('height', `${Math.max(available, 100)}px`, 'important');
@@ -2849,13 +3316,39 @@ function setupListHeightControl() {
    9. お気に入り機能
    ========================================= */
 
-function toggleFavorite(charId) {
-    if (favorites.has(charId)) {
-        favorites.delete(charId);
-    } else {
-        favorites.add(charId);
-    }
+/**
+ * 保存済みのお気に入りを読み込む（未保存・壊れている場合は今の内容のまま）
+ */
+function loadFavorites() {
+    try {
+        const saved = JSON.parse(localStorage.getItem('kage_favorites'));
+        if (Array.isArray(saved)) favorites = new Set(saved);
+    } catch (e) { /* ignore */ }
+}
+
+/**
+ * お気に入りを変更して保存する。別のタブで付けた★を消さないよう、保存済みの内容を読み直してから変更する
+ */
+function changeFavorites(change) {
+    loadFavorites();
+    change(favorites);
     saveFavorites();
+}
+
+/**
+ * 別のタブでお気に入りが変わったら、このタブの★にも反映する
+ */
+function setupFavoriteSync() {
+    window.addEventListener('storage', (e) => {
+        if (e.key !== 'kage_favorites') return;
+        loadFavorites();
+        if (characters.length) updateList(false);
+    });
+}
+
+function toggleFavorite(charId) {
+    const add = !favorites.has(charId);
+    changeFavorites(favs => add ? favs.add(charId) : favs.delete(charId));
     const hadFocus = document.activeElement?.classList.contains('fav-star');
     updateList(false);
     // 一覧を作り直すとフォーカスが外れるため、キーボード操作中なら同じキャラの★へ戻す
@@ -2907,8 +3400,7 @@ function setupFavoriteTransfer() {
             return;
         }
 
-        ids.forEach(id => favorites.add(id));
-        saveFavorites();
+        changeFavorites(favs => ids.forEach(id => favs.add(id)));
         updateList(false);
         alert(I18N.t('fav.importDone', { count: ids.length }));
     };
@@ -2972,8 +3464,7 @@ function updateSharedFavBanner() {
     `;
 
     document.getElementById('shared-favs-add-btn').onclick = () => {
-        sharedFavorites.forEach(id => favorites.add(id));
-        saveFavorites();
+        changeFavorites(favs => sharedFavorites.forEach(id => favs.add(id)));
         const count = sharedFavorites.size;
         dismissSharedFavorites();
         alert(I18N.t('fav.sharedAddDone', { count }));
@@ -2990,9 +3481,9 @@ function dismissSharedFavorites() {
     sharedFavorites = null;
     const url = new URL(window.location);
     url.searchParams.delete('favs');
-    window.history.replaceState({}, '', toDisplayUrl(url));
+    replaceUrl(url);
     updateSharedFavBanner();
-    updateList(true);
+    updateList(true, true);
 }
 
 
@@ -3018,6 +3509,12 @@ function setupKeyboardNavigation() {
                 return;
             }
 
+            // 効果の説明を閉じる
+            if (termTipAnchor) {
+                hideTermTip();
+                return;
+            }
+
             // 2. レベルパネルを閉じる
             if (ELS.controlPanel && !ELS.controlPanel.classList.contains('is-hidden')) {
                 ELS.controlPanel.classList.add('is-hidden');
@@ -3032,6 +3529,7 @@ function setupKeyboardNavigation() {
             const openPanels = document.querySelectorAll('#group-btns.is-open, #name-btns.is-open, #effect-btns.is-open, #gacha-btns.is-open, #rarity-btns.is-open');
             if (openPanels.length > 0) {
                 openPanels.forEach(p => p.classList.remove('is-open'));
+                updateToggleBtnCounts();
                 return;
             }
 
@@ -3051,6 +3549,9 @@ function setupKeyboardNavigation() {
 
         // 入力中は矢印/Enterを無視
         if (isInputFocused) return;
+        // Tab で詳細やボタンへ移っている間は、キャラを切り替えず矢印キーでページをスクロールできるようにする
+        const focused = document.activeElement;
+        if (usingKeyboard && focused && focused !== document.body && !ELS.list.contains(focused)) return;
         if (!lastFiltered.length) return;
 
         const highlightKeywords = getCurrentHighlightKeywords();
@@ -3061,6 +3562,7 @@ function setupKeyboardNavigation() {
             if (next < 0 || next >= lastFiltered.length) return;
             const focusInList = ELS.list.contains(document.activeElement);
             selectedIdx = next;
+            userPicked = true;
             tabMode = 0;
             showDetail(lastFiltered[selectedIdx], highlightKeywords);
             highlightSelected();
@@ -3079,12 +3581,14 @@ function setupKeyboardNavigation() {
         }
     }
     document.addEventListener('keydown', handleKeyboardNav);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Tab') usingKeyboard = true; }, true);
+    document.addEventListener('pointerdown', () => { usingKeyboard = false; }, true);
 }
 
 function scrollToSelected() {
     const targetLi = ELS.list.children[selectedIdx];
     if (targetLi) {
-        targetLi.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        targetLi.scrollIntoView({ block: 'nearest', behavior: scrollMotion() });
     }
 }
 
@@ -3108,21 +3612,25 @@ function updateActiveFilterPills() {
         { set: selectedEffects, label: I18N.t('toggle.effect'), cat: null },
     ];
 
-    if (effectTarget) {
+    if (isTargetOnly()) {
         frag.appendChild(createFilterPill(`${I18N.t('effect.target')}: ${I18N.t(EFFECT_TARGET_LABEL[effectTarget])}`, () => {
             effectTarget = '';
             setupEffectButtons();
-            updateList(true);
+            updateList(true, true);
         }));
     }
 
     // 解除後のボタンの見た目（active / aria-pressed）は状態から一括で作り直す
     pillDefs.forEach(({ set, label, cat }) => {
         set.forEach(value => {
-            frag.appendChild(createFilterPill(`${label}: ${cat ? tData(cat, value) : value}`, () => {
+            const target = set === selectedEffects && effectKeyTarget(value);
+            const text = target
+                ? `${I18N.t(EFFECT_TARGET_LABEL[target])}: ${effectTagName(value)}`
+                : `${label}: ${cat ? tData(cat, value) : value}`;
+            frag.appendChild(createFilterPill(text, () => {
                 set.delete(value);
                 applyFilterStateToButtons();
-                updateList(true);
+                updateList(true, true);
             }));
         });
     });
@@ -3132,12 +3640,12 @@ function updateActiveFilterPills() {
         frag.appendChild(createFilterPill(I18N.t('btn.favPill'), () => {
             showFavoritesOnly = false;
             applyFilterStateToButtons();
-            updateList(true);
+            updateList(true, true);
         }));
     }
 
-    // ピルが2件以上あれば一括解除ボタンを表示
-    if (frag.childNodes.length >= 2) {
+    // 条件が検索語も含めて2つ以上あれば一括解除ボタンを表示
+    if (countFilters() >= 2) {
         const clearAll = document.createElement('button');
         clearAll.type = 'button';
         clearAll.className = 'filter-pill filter-pill-clear';
@@ -3164,7 +3672,12 @@ function createFilterPill(text, onRemove) {
     makeKeyboardButton(x, I18N.t('btn.ariaPillRemove', { name: text }));
     x.onclick = (e) => {
         e.stopPropagation();
+        const index = [...ELS.activeFilters.children].indexOf(pill);
         onRemove();
+        // ピルは作り直されるので、キーボード操作中なら同じ位置の×（無ければ検索窓）へフォーカスを移す
+        if (!usingKeyboard) return;
+        const rest = ELS.activeFilters.querySelectorAll('.filter-pill-remove');
+        (rest[Math.min(index, rest.length - 1)] || ELS.filter).focus({ preventScroll: true });
     };
     pill.appendChild(x);
     return pill;
@@ -3183,6 +3696,7 @@ function updateToggleBtnCounts() {
         const open = panel.classList.contains('is-open');
         btn.textContent = I18N.t(key) + (set.size > 0 ? ` (${set.size})` : '');
         btn.classList.toggle('is-open', open);
+        btn.classList.toggle('has-selection', set.size > 0);
         btn.setAttribute('aria-expanded', String(open));
     });
 
@@ -3191,10 +3705,13 @@ function updateToggleBtnCounts() {
     if (filterBtn && filterArea) {
         const total = [selectedAttrs, selectedRoles, selectedNames, selectedGroups,
             selectedEffects, selectedGachas, selectedRarities].reduce((n, s) => n + s.size, 0)
-            + (effectTarget ? 1 : 0);
+            + (isTargetOnly() ? 1 : 0);
         const open = filterArea.classList.contains('is-open');
-        filterBtn.textContent = I18N.t('btn.filters') + (total > 0 ? ` (${total})` : '');
+        // 開いている間は一覧が画面の外にあるので、上端に残るこのボタンに件数を出す
+        const hits = open && characters.length ? ' ' + I18N.t('msg.hitCountShort', { count: lastFiltered.length }) : '';
+        filterBtn.textContent = I18N.t('btn.filters') + (total > 0 ? ` (${total})` : '') + hits;
         filterBtn.classList.toggle('is-open', open);
+        filterBtn.classList.toggle('has-selection', total > 0);
         filterBtn.setAttribute('aria-expanded', String(open));
     }
 }

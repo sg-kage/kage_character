@@ -9,16 +9,34 @@
     try { if (localStorage.getItem('kage_theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch (e) {}
   </script>
   <script>
+    // 表示言語を決める。i18n.js はここで決めた window.kageLocale をそのまま使う。
+    // 優先度: URL の ?lang= > 前に選んだ言語 > 初めて開いた時だけブラウザの言語 > 日本語
+    (function () {
+      var supported = ['ja', 'en', 'tw'];
+      var valid = function (v) { return supported.indexOf(v) >= 0 ? v : ''; };
+      var read = function (key) { try { return localStorage.getItem(key); } catch (e) { return null; } };
+      var loc = valid(new URLSearchParams(location.search).get('lang')) || valid(read('kage_lang'));
+      // 検索エンジンの巡回は英語の設定で来るため、日本語のまま見せる。前から使っている人の表示も変えない
+      if (!loc && !read('kage_seen_pos') && !/bot|crawl|spider|slurp|InspectionTool/i.test(navigator.userAgent)) {
+        var langs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ''];
+        for (var i = 0; i < langs.length && !loc; i++) {
+          if (/^ja\b/i.test(langs[i])) loc = 'ja';
+          else if (/^en\b/i.test(langs[i])) loc = 'en';
+          else if (/^zh-(.*-)?(TW|HK|MO|Hant)\b/i.test(langs[i])) loc = 'tw';
+        }
+        // 2回目以降も同じ言語で開くよう覚えておく
+        try { if (loc) localStorage.setItem('kage_lang', loc); } catch (e) {}
+      }
+      window.kageLocale = loc || 'ja';
+    })();
+  </script>
+  <script>
     // 起動に必要なデータの取得を HTML の解析中に開始する（js/ の到着を待たない）。
-    // ロケール判定は i18n.js の resolveLocale と同じ規則。ずれても URL が一致しない取得が使われないだけ。
     (function () {
       var pending = {};
       window.kagePrefetched = function (url) { var p = pending[url]; delete pending[url]; return p; };
       try {
-        var supported = ['ja', 'en', 'tw'];
-        var loc = new URLSearchParams(location.search).get('lang');
-        if (supported.indexOf(loc) < 0) loc = localStorage.getItem('kage_lang');
-        if (supported.indexOf(loc) < 0) loc = 'ja';
+        var loc = window.kageLocale;
         var start = function (url, init) { pending[url] = fetch(url, init); pending[url].catch(function () {}); };
         start('i18n/ja.json', { cache: 'no-cache' });
         if (loc !== 'ja') start('i18n/' + loc + '.json', { cache: 'no-cache' });
@@ -28,7 +46,12 @@
     })();
   </script>
   <meta name="description" data-i18n-attr="content:meta.description" content="『陰の実力者になりたくて！マスターオブガーデン（カゲマス）』の全キャラクターデータベースです。スキル効果、コンボ倍率、属性、ロール、専用魔道具の性能を検索できます。パーティ編成や攻略の参考に。">
+  <!-- canonical と og:url は、表示言語に合わせて i18n.js が書き換える -->
   <link rel="canonical" href="https://sg-kage.github.io/kage_character/">
+  <link rel="alternate" hreflang="ja" href="https://sg-kage.github.io/kage_character/">
+  <link rel="alternate" hreflang="en" href="https://sg-kage.github.io/kage_character/?lang=en">
+  <link rel="alternate" hreflang="zh-TW" href="https://sg-kage.github.io/kage_character/?lang=tw">
+  <link rel="alternate" hreflang="x-default" href="https://sg-kage.github.io/kage_character/">
   <meta name="robots" content="index, follow">
 
   <meta property="og:type" content="website">
