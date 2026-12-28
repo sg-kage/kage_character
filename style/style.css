@@ -1922,13 +1922,20 @@ a.header-btn {
     }
 
     #filter-area {
-        display: none;
-    }
-
-    #filter-area.is-open {
         display: flex;
         flex-direction: column;
         gap: var(--sp-2);
+    }
+
+    /* 「絞り込み」でたたむのは、キャラ名・グループ・効果・ガチャ・レア度だけ。属性とロールは常に出す */
+    #filter-area:not(.is-open) > :not(#attribute-row, #role-row) {
+        display: none;
+    }
+
+    /* 開いた時は、たたむ項目を「絞り込み」のすぐ下にまとめる */
+    #attribute-row,
+    #role-row {
+        order: 1;
     }
 
     .tabs-btn {

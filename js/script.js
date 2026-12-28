@@ -3145,7 +3145,7 @@ function setupOptionPanel() {
 }
 
 /**
- * スマホで畳む「⚙ 表示設定」と「絞り込み」の開閉。ボタンは CSS でスマホ幅のときだけ見せる
+ * スマホで畳む「⚙ 表示設定」と「絞り込み」（属性とロール以外）の開閉。ボタンは CSS でスマホ幅のときだけ見せる
  */
 function setupCompactMenus() {
     const settingsBtn = document.getElementById('settings-btn');
@@ -3703,8 +3703,9 @@ function updateToggleBtnCounts() {
     const filterBtn = document.getElementById('filter-area-btn');
     const filterArea = document.getElementById('filter-area');
     if (filterBtn && filterArea) {
-        const total = [selectedAttrs, selectedRoles, selectedNames, selectedGroups,
-            selectedEffects, selectedGachas, selectedRarities].reduce((n, s) => n + s.size, 0)
+        // 属性とロールはたたまず常に見えているので、件数には入れない
+        const total = [selectedNames, selectedGroups, selectedEffects,
+            selectedGachas, selectedRarities].reduce((n, s) => n + s.size, 0)
             + (isTargetOnly() ? 1 : 0);
         const open = filterArea.classList.contains('is-open');
         // 開いている間は一覧が画面の外にあるので、上端に残るこのボタンに件数を出す
